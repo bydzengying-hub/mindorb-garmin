@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<settings>
+    <setting propertyKey="@Properties.localPort" title="@Strings.PortTitle">
+        <settingConfig type="numeric" min="1024" max="65535" />
+    </setting>
+    <setting propertyKey="@Properties.authToken" title="@Strings.TokenTitle">
+        <settingConfig type="alphaNumeric" maxLength="64" />
+    </setting>
+    <setting propertyKey="@Properties.pollSec" title="@Strings.PollSecTitle">
+        <settingConfig type="numeric" min="1" max="10" />
+    </setting>
+</settings>

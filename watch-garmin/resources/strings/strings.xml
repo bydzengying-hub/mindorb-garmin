@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<strings>
+    <string id="AppName">心力球</string>
+    <string id="PortTitle">本地服务端口 (127.0.0.1)</string>
+    <string id="TokenTitle">本地共享密钥 (X-MindOrb-Token)</string>
+    <string id="SyncIntervalTitle">后台遥测间隔 (分钟)</string>
+</strings>

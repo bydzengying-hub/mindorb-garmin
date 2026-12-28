@@ -1,0 +1,26 @@
+# Secrets, signing keys, and registry backups
+*.der
+*.pem
+*.key
+*.jks
+*.keystore
+.env
+.env.*
+*.reg
+
+# Local machine configs & IDE metadata
+local.properties
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Build outputs & compiled binaries (published via GitHub Releases)
+**/.gradle/
+**/build/
+**/bin/
+*.apk
+*.prg
+*.iq
+*.log

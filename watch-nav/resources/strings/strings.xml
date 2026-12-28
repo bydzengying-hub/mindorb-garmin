@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<strings>
+    <string id="AppName">转向导航</string>
+    <string id="PortTitle">本地服务端口 (127.0.0.1)</string>
+    <string id="TokenTitle">本地共享密钥 (X-MindOrb-Token)</string>
+    <string id="PollSecTitle">导航刷新间隔 (秒)</string>
+</strings>

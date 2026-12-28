@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<iq:manifest xmlns:iq="http://www.garmin.com/xml/connectiq" version="3">
+    <iq:application
+        entry="MindNavApp"
+        id="b4d8e210-9c31-4f7a-8e52-6a1f3d90c721"
+        launcherIcon="@Drawables.LauncherIcon"
+        minSdkVersion="3.3.0"
+        name="@Strings.AppName"
+        type="watch-app"
+        version="0.1.0">
+
+        <iq:products>
+            <iq:product id="fr255s"/>
+        </iq:products>
+
+        <iq:permissions>
+            <iq:uses-permission id="Communications"/>
+        </iq:permissions>
+
+        <iq:languages>
+            <iq:language>zhs</iq:language>
+            <iq:language>eng</iq:language>
+        </iq:languages>
+    </iq:application>
+</iq:manifest>
