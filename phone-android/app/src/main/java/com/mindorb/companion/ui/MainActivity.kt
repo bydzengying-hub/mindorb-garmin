@@ -118,6 +118,7 @@ import com.mindorb.companion.engine.ProactiveAlertEngine
 import com.mindorb.companion.nav.NavNotificationListenerService
 import com.mindorb.companion.nav.NavStateStore
 import com.mindorb.companion.nav.NavTurnState
+import com.mindorb.companion.nav.NavWatchNotifier
 import com.mindorb.companion.service.ActiveRecordingState
 import com.mindorb.companion.service.MindOrbForegroundService
 import com.mindorb.companion.worker.DailyReviewWorker
@@ -372,7 +373,7 @@ fun MindOrbAppScreen(
                         MindOrbForegroundService.toggleLocalRecording(context, mode)
                     }
                 )
-                1 -> NavigationForwardTab()
+                1 -> NavigationForwardTab(settings = settings)
                 2 -> MemoryAndReviewTab(
                     pendingCommitments = pendingCommitments,
                     dailyReviews = dailyReviews,
@@ -863,11 +864,12 @@ private fun VoiceSessionCard(s: VoiceSessionEntity) {
 }
 
 @Composable
-private fun NavigationForwardTab() {
+private fun NavigationForwardTab(settings: SettingsRepository) {
     val context = LocalContext.current
     val navState by NavStateStore.state.collectAsState()
     val rawDebug by NavStateStore.lastRawDebug.collectAsState()
     var listenerEnabled by remember { mutableStateOf(NavNotificationListenerService.isEnabled(context)) }
+    var forwardToGenericWatch by remember { mutableStateOf(settings.navWatchNotifyForward) }
 
     LaunchedEffect(navState.seq) {
         listenerEnabled = NavNotificationListenerService.isEnabled(context)
@@ -988,6 +990,52 @@ private fun NavigationForwardTab() {
             }
         }
 
+        // Huawei GT 2 / generic watch notification forwarding toggle
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+            border = BorderStroke(
+                1.dp,
+                if (forwardToGenericWatch) AccentCyan.copy(alpha = 0.55f) else ObsidianBorder
+            )
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "华为 GT 2 / 通用手表通知转发",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = forwardToGenericWatch,
+                        onCheckedChange = { enabled ->
+                            forwardToGenericWatch = enabled
+                            settings.navWatchNotifyForward = enabled
+                            if (!enabled) {
+                                NavWatchNotifier.clear(context)
+                            } else if (navState.active) {
+                                NavWatchNotifier.onTurnUpdated(context, navState, forceNotify = true)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AccentCyan)
+                    )
+                }
+                Text(
+                    text = "仅在转向变化及距路口 100m / 30m 推送清晰文字通知（例: ← 左转 · 120米）；请在「华为运动健康 → 设备 → GT 2 → 消息通知」勾选开启 MindOrb。",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    lineHeight = 18.sp
+                )
+            }
+        }
+
         // Mock test & reset controls
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
@@ -996,7 +1044,10 @@ private fun NavigationForwardTab() {
                     .height(48.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF041421)),
-                onClick = { NavStateStore.cycleMockTurn() }
+                onClick = {
+                    val next = NavStateStore.cycleMockTurn()
+                    NavWatchNotifier.onTurnUpdated(context, next, forceNotify = next.active)
+                }
             ) {
                 Text("模拟下一转向", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
@@ -1004,7 +1055,10 @@ private fun NavigationForwardTab() {
                 modifier = Modifier.height(48.dp),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, ObsidianBorder),
-                onClick = { NavStateStore.clearNavigation() }
+                onClick = {
+                    NavStateStore.clearNavigation()
+                    NavWatchNotifier.clear(context)
+                }
             ) {
                 Text("重置", color = TextPrimary)
             }

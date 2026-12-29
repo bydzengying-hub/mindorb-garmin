@@ -45,6 +45,7 @@ class NavNotificationListenerService : NotificationListenerService() {
 
         if (!stillActive) {
             NavStateStore.clearNavigation(NavNotificationParser.sourceLabel(item.packageName))
+            NavWatchNotifier.clear(applicationContext)
         }
     }
 
@@ -62,6 +63,7 @@ class NavNotificationListenerService : NotificationListenerService() {
                 instruction = parsed.instruction,
                 eta = parsed.eta
             )
+            NavWatchNotifier.onTurnUpdated(applicationContext, NavStateStore.state.value)
         }
     }
 

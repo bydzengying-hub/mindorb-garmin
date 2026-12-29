@@ -110,4 +110,9 @@ class SettingsRepository(context: Context) {
     var githubToken: String
         get() = prefs.getString("github_token", "") ?: ""
         set(value) = prefs.edit().putString("github_token", value.trim()).apply()
+
+    // Generic / Huawei Watch GT 2 notification forwarding for navigation turns
+    var navWatchNotifyForward: Boolean
+        get() = prefs.getBoolean("nav_watch_notify_forward", false)
+        set(value) = prefs.edit().putBoolean("nav_watch_notify_forward", value).apply()
 }
