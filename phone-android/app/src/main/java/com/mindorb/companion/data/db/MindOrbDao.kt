@@ -36,6 +36,9 @@ interface MindOrbDao {
     @Query("SELECT * FROM voice_sessions WHERE status = 'failed_retry' AND audio_deleted = 0")
     suspend fun getRetryableVoiceSessions(): List<VoiceSessionEntity>
 
+    @Query("SELECT * FROM voice_sessions WHERE status = 'done' AND audio_deleted = 0 AND audio_path IS NOT NULL")
+    suspend fun getRetainedAudioSessions(): List<VoiceSessionEntity>
+
     @Query("SELECT * FROM voice_sessions WHERE start_ts >= :sinceTs ORDER BY start_ts DESC")
     suspend fun getVoiceSessionsSince(sinceTs: Long): List<VoiceSessionEntity>
 

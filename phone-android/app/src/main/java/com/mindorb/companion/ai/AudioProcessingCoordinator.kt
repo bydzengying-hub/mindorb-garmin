@@ -13,6 +13,7 @@ import com.mindorb.companion.data.db.MindOrbDatabase
 import com.mindorb.companion.data.db.VoiceSessionEntity
 import com.mindorb.companion.data.prefs.SettingsRepository
 import com.mindorb.companion.engine.ProactiveAlertEngine
+import com.mindorb.companion.worker.AudioCleanupWorker
 import com.mindorb.companion.worker.RetryTranscriptionWorker
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -89,16 +90,30 @@ class AudioProcessingCoordinator(
                 }
             }
 
-            // Transaction committed safely -> physically delete raw audio file
-            val deleted = if (audioFile.exists()) audioFile.delete() else true
+            // Privacy Safety Gate: apply configured retention policy after DB commit
+            val retentionHours = settings.audioRetentionHours.coerceAtLeast(0)
             val updated = dao.getVoiceSessionById(sessionId)
-            if (updated != null) {
-                dao.updateVoiceSession(
-                    updated.copy(
-                        audioDeleted = deleted,
-                        audioPath = if (deleted) null else updated.audioPath
+            if (retentionHours <= 0) {
+                val deleted = if (audioFile.exists()) audioFile.delete() else true
+                if (updated != null) {
+                    dao.updateVoiceSession(
+                        updated.copy(
+                            audioDeleted = deleted,
+                            audioPath = if (deleted) null else updated.audioPath
+                        )
                     )
-                )
+                }
+            } else {
+                if (updated != null) {
+                    dao.updateVoiceSession(
+                        updated.copy(
+                            audioDeleted = !audioFile.exists(),
+                            audioPath = if (audioFile.exists()) audioFile.absolutePath else null
+                        )
+                    )
+                }
+                AudioCleanupWorker.schedulePeriodic(context)
+                AudioCleanupWorker.cleanupExpiredAudio(context, db, settings, nowMs)
             }
 
             alertEngine.notifyPostRecordingSummary(

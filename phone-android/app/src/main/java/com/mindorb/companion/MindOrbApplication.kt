@@ -2,6 +2,7 @@ package com.mindorb.companion
 
 import android.app.Application
 import com.mindorb.companion.data.prefs.SettingsRepository
+import com.mindorb.companion.worker.AudioCleanupWorker
 import com.mindorb.companion.worker.DailyReviewWorker
 
 class MindOrbApplication : Application() {
@@ -11,5 +12,6 @@ class MindOrbApplication : Application() {
         if (settings.alertDailyReview) {
             DailyReviewWorker.scheduleDaily(this, settings.dailyReviewHour, settings.dailyReviewMinute)
         }
+        AudioCleanupWorker.schedulePeriodic(this)
     }
 }

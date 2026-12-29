@@ -3,6 +3,7 @@ package com.mindorb.companion.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
@@ -76,6 +78,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -121,12 +124,15 @@ import com.mindorb.companion.nav.NavTurnState
 import com.mindorb.companion.nav.NavWatchNotifier
 import com.mindorb.companion.service.ActiveRecordingState
 import com.mindorb.companion.service.MindOrbForegroundService
+import com.mindorb.companion.worker.AudioCleanupWorker
 import com.mindorb.companion.worker.DailyReviewWorker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.ceil
 
 private val ObsidianBg = Color(0xFF070A12)
 private val ObsidianNavBg = Color(0xFF0B101B)
@@ -370,6 +376,7 @@ fun MindOrbAppScreen(
                     recState = recState,
                     sessions = recentSessions,
                     bookmarks = recentBookmarks,
+                    retentionHours = settings.audioRetentionHours,
                     onToggleRecord = { mode ->
                         MindOrbForegroundService.toggleLocalRecording(context, mode)
                     }
@@ -388,7 +395,7 @@ fun MindOrbAppScreen(
                         }
                     }
                 )
-                3 -> SettingsTab(settings = settings)
+                3 -> SettingsTab(db = db, settings = settings)
             }
         }
     }
@@ -401,8 +408,50 @@ private fun EnergyTimelineTab(
     recState: ActiveRecordingState,
     sessions: List<VoiceSessionEntity>,
     bookmarks: List<BookmarkEntity>,
+    retentionHours: Int,
     onToggleRecord: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    var playingSessionId by remember { mutableStateOf<Long?>(null) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun stopPlayback() {
+        runCatching { mediaPlayer?.stop() }
+        runCatching { mediaPlayer?.release() }
+        mediaPlayer = null
+        playingSessionId = null
+    }
+
+    fun togglePlayback(session: VoiceSessionEntity) {
+        if (playingSessionId == session.id) {
+            stopPlayback()
+            return
+        }
+        val path = session.audioPath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            Toast.makeText(context, "原音频已到期清理或不存在", Toast.LENGTH_SHORT).show()
+            return
+        }
+        stopPlayback()
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnCompletionListener { stopPlayback() }
+                prepare()
+                start()
+            }
+            mediaPlayer = mp
+            playingSessionId = session.id
+        }.onFailure { err ->
+            stopPlayback()
+            Toast.makeText(context, "播放失败: ${err.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { stopPlayback() }
+    }
     val score = latestTelemetry?.compositeScore ?: 65
     val bb = latestTelemetry?.bodyBattery ?: -1
     val stress = latestTelemetry?.stressAvg ?: -1
@@ -631,7 +680,7 @@ private fun EnergyTimelineTab(
                     border = BorderStroke(1.dp, ObsidianBorder)
                 ) {
                     Text(
-                        text = "暂无语音记录。在手表按 START 或点上方「60s 速记」即可开始，转写后自动删原音。",
+                        text = "暂无语音记录。在手表按 START 或点上方「60s 速记」即可开始，原音默认保留 ${retentionHours} 小时后自动删除。",
                         fontSize = 13.sp,
                         lineHeight = 20.sp,
                         color = TextSecondary,
@@ -641,7 +690,12 @@ private fun EnergyTimelineTab(
             }
         } else {
             items(sessions, key = { it.id }) { s ->
-                VoiceSessionCard(s)
+                VoiceSessionCard(
+                    s = s,
+                    retentionHours = retentionHours,
+                    isPlaying = playingSessionId == s.id,
+                    onTogglePlay = { togglePlayback(s) }
+                )
             }
         }
     }
@@ -775,11 +829,26 @@ private fun PhysioMetricBar(
 }
 
 @Composable
-private fun VoiceSessionCard(s: VoiceSessionEntity) {
+private fun VoiceSessionCard(
+    s: VoiceSessionEntity,
+    retentionHours: Int,
+    isPlaying: Boolean,
+    onTogglePlay: () -> Unit
+) {
     val impactColor = when (s.energyImpact) {
         "positive" -> AccentEmerald
         "draining" -> AccentAmber
         else -> AccentCyan
+    }
+    val hasLocalAudio = !s.audioDeleted && !s.audioPath.isNullOrBlank() && File(s.audioPath).exists()
+    val statusBadgeText = when {
+        s.audioDeleted -> "原音已删"
+        s.status == "done" && hasLocalAudio && retentionHours > 0 -> {
+            val refTs = s.endTs ?: s.startTs
+            val remainMs = (refTs + retentionHours * 3600_000L) - System.currentTimeMillis()
+            if (remainMs <= 0L) "待清理" else "保留 · 剩${ceil(remainMs / 3600_000.0).toInt()}h"
+        }
+        else -> s.status
     }
 
     Card(
@@ -830,7 +899,7 @@ private fun VoiceSessionCard(s: VoiceSessionEntity) {
                             Spacer(Modifier.width(3.dp))
                         }
                         Text(
-                            text = if (s.audioDeleted) "原音已删" else s.status,
+                            text = statusBadgeText,
                             fontSize = 11.sp,
                             color = if (s.audioDeleted) AccentEmerald else AccentAmber
                         )
@@ -854,11 +923,44 @@ private fun VoiceSessionCard(s: VoiceSessionEntity) {
                     )
                 }
 
-                Text(
-                    text = formatTs(s.startTs),
-                    fontSize = 11.sp,
-                    color = TextMuted
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = formatTs(s.startTs),
+                        fontSize = 11.sp,
+                        color = TextMuted
+                    )
+                    if (hasLocalAudio) {
+                        Surface(
+                            onClick = onTogglePlay,
+                            shape = RoundedCornerShape(50),
+                            color = if (isPlaying) AccentRose.copy(alpha = 0.16f) else AccentCyan.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, if (isPlaying) AccentRose.copy(alpha = 0.5f) else AccentCyan.copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    tint = if (isPlaying) AccentRose else AccentCyan,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = if (isPlaying) "停止" else "回听",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isPlaying) AccentRose else AccentCyan
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1295,7 +1397,7 @@ private fun MemoryAndReviewTab(
 }
 
 @Composable
-private fun SettingsTab(settings: SettingsRepository) {
+private fun SettingsTab(db: MindOrbDatabase, settings: SettingsRepository) {
     val context = LocalContext.current
 
     var aiMode by remember { mutableStateOf(settings.aiMode) }
@@ -1311,6 +1413,7 @@ private fun SettingsTab(settings: SettingsRepository) {
     var portText by remember { mutableStateOf(settings.localPort.toString()) }
     var tokenText by remember { mutableStateOf(settings.authToken) }
     var preferBtMic by remember { mutableStateOf(settings.preferBluetoothMic) }
+    var audioRetentionHours by remember { mutableIntStateOf(settings.audioRetentionHours) }
 
     var alertPostRec by remember { mutableStateOf(settings.alertPostRecording) }
     var alertDrain by remember { mutableStateOf(settings.alertEnergyDrain) }
@@ -1453,6 +1556,35 @@ private fun SettingsTab(settings: SettingsRepository) {
 
         SettingToggleRow("优先使用蓝牙耳机麦克风", preferBtMic) { preferBtMic = it }
 
+        Text("录音原音保留时长", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "立即删除", 24 to "保留 1 天", 72 to "保留 3 天").forEach { (hrs, label) ->
+                FilterChip(
+                    selected = audioRetentionHours == hrs,
+                    onClick = { audioRetentionHours = hrs },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = AccentCyan.copy(alpha = 0.2f),
+                        selectedLabelColor = AccentCyan
+                    ),
+                    label = { Text(label) }
+                )
+            }
+        }
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, ObsidianBorder),
+            onClick = {
+                settings.audioRetentionHours = audioRetentionHours
+                scope.launch {
+                    val count = AudioCleanupWorker.cleanupExpiredAudio(context, db, settings)
+                    Toast.makeText(context, "已清理 $count 条到期原音", Toast.LENGTH_SHORT).show()
+                }
+            }
+        ) {
+            Text("立即清理到期原音", color = TextSecondary)
+        }
+
         Text("主动提醒策略", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
         SettingToggleRow("一期：录音结束秒出摘要推送", alertPostRec) { alertPostRec = it }
         SettingToggleRow("一期：高压力+低电量心力预警", alertDrain) { alertDrain = it }
@@ -1479,6 +1611,7 @@ private fun SettingsTab(settings: SettingsRepository) {
                 settings.localPort = portText.toIntOrNull() ?: 18765
                 settings.authToken = tokenText
                 settings.preferBluetoothMic = preferBtMic
+                settings.audioRetentionHours = audioRetentionHours
                 settings.alertPostRecording = alertPostRec
                 settings.alertEnergyDrain = alertDrain
                 settings.alertDailyReview = alertDaily

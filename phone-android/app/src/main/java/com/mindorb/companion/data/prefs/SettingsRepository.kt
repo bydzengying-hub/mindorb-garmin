@@ -115,4 +115,9 @@ class SettingsRepository(context: Context) {
     var navWatchNotifyForward: Boolean
         get() = prefs.getBoolean("nav_watch_notify_forward", false)
         set(value) = prefs.edit().putBoolean("nav_watch_notify_forward", value).apply()
+
+    // Raw audio retention after transcription commits (hours: 0 = immediate delete, 24 = 1 day, 72 = 3 days)
+    var audioRetentionHours: Int
+        get() = prefs.getInt("audio_retention_hours", 24)
+        set(value) = prefs.edit().putInt("audio_retention_hours", value.coerceAtLeast(0)).apply()
 }

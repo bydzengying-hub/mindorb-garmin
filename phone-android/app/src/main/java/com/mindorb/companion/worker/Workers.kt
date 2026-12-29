@@ -43,6 +43,86 @@ class RetryTranscriptionWorker(
     }
 }
 
+class AudioCleanupWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val db = MindOrbDatabase.getInstance(applicationContext)
+        val settings = SettingsRepository(applicationContext)
+        cleanupExpiredAudio(applicationContext, db, settings)
+        return Result.success()
+    }
+
+    companion object {
+        private const val UNIQUE_NAME = "mindorb_audio_cleanup_worker"
+
+        fun schedulePeriodic(context: Context) {
+            val request = PeriodicWorkRequestBuilder<AudioCleanupWorker>(6, TimeUnit.HOURS).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                UNIQUE_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+        }
+
+        suspend fun cleanupExpiredAudio(
+            context: Context,
+            db: MindOrbDatabase,
+            settings: SettingsRepository,
+            nowMs: Long = System.currentTimeMillis()
+        ): Int {
+            val dao = db.dao()
+            val retentionHours = settings.audioRetentionHours.coerceAtLeast(0)
+            val retentionMs = retentionHours * 3600_000L
+            val retained = dao.getRetainedAudioSessions()
+            val activePaths = mutableSetOf<String>()
+            var deletedCount = 0
+
+            for (session in retained) {
+                val path = session.audioPath ?: continue
+                val file = File(path)
+                val refTs = session.endTs ?: session.startTs
+                val expired = retentionHours <= 0 || (nowMs - refTs >= retentionMs)
+                if (expired) {
+                    val deleted = if (file.exists()) file.delete() else true
+                    if (deleted) {
+                        dao.updateVoiceSession(session.copy(audioDeleted = true, audioPath = null))
+                        deletedCount++
+                    } else {
+                        activePaths.add(file.absolutePath)
+                    }
+                } else if (!file.exists()) {
+                    dao.updateVoiceSession(session.copy(audioDeleted = true, audioPath = null))
+                    deletedCount++
+                } else {
+                    activePaths.add(file.absolutePath)
+                }
+            }
+
+            // Also keep retryable session files untouched while cleaning orphaned .m4a files
+            val retryPaths = dao.getRetryableVoiceSessions().mapNotNull { it.audioPath }.toSet()
+            val keepPaths = activePaths + retryPaths
+            val orphanCutoffMs = nowMs - retentionHours.coerceAtLeast(24) * 3600_000L
+            val audioDir = File(context.filesDir, "pending_audio")
+            audioDir.listFiles()?.forEach { file ->
+                if (file.isFile &&
+                    file.extension.equals("m4a", ignoreCase = true) &&
+                    file.absolutePath !in keepPaths &&
+                    file.lastModified() <= orphanCutoffMs
+                ) {
+                    if (file.delete()) {
+                        deletedCount++
+                    }
+                }
+            }
+
+            return deletedCount
+        }
+    }
+}
+
 class DailyReviewWorker(
     appContext: Context,
     params: WorkerParameters
