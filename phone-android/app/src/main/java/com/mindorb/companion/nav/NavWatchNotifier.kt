@@ -1,6 +1,7 @@
 package com.mindorb.companion.nav
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -14,9 +15,12 @@ import com.mindorb.companion.data.prefs.SettingsRepository
 import com.mindorb.companion.ui.MainActivity
 
 object NavWatchNotifier {
-    const val CHANNEL_ID = "mindorb_nav_forward"
-    private const val NOTIFICATION_ID = 3001
+    const val CHANNEL_ID = "mindorb_nav_msg_v2"
+    private const val GROUP_KEY = "mindorb_nav_alerts"
+    private const val BASE_NOTIFICATION_ID = 3100
 
+    private var lastPostedId: Int? = null
+    private var postCounter = 0
     private var lastNotifiedSeq = -1
     private var notified100 = false
     private var notified30 = false
@@ -80,7 +84,9 @@ object NavWatchNotifier {
         notified100 = false
         notified30 = false
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(NOTIFICATION_ID)
+        lastPostedId?.let { nm.cancel(it) }
+        nm.cancel(3001)
+        lastPostedId = null
     }
 
     private fun maneuverDisplay(maneuver: String): Pair<String, String> = when (maneuver) {
@@ -101,11 +107,12 @@ object NavWatchNotifier {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "导航转向手表推送",
+                "导航转向消息推送",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "将高德 / Google Maps 关键转向与 100m/30m 提醒转发至华为 GT 2 等通用手表"
                 enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             nm.createNotificationChannel(channel)
         }
@@ -123,9 +130,12 @@ object NavWatchNotifier {
         ensureChannel(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+        val nextId = BASE_NOTIFICATION_ID + (postCounter++ % 20)
+        val prevId = lastPostedId
+
         val pi = PendingIntent.getActivity(
             context,
-            NOTIFICATION_ID,
+            nextId,
             Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -135,15 +145,24 @@ object NavWatchNotifier {
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setTicker("$title - $body")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setGroup(GROUP_KEY)
+            .setLocalOnly(false)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setOnlyAlertOnce(false)
             .setContentIntent(pi)
             .build()
 
-        // Cancel before re-posting so Huawei Health reliably triggers a fresh wrist vibration
-        nm.cancel(NOTIFICATION_ID)
-        nm.notify(NOTIFICATION_ID, notification)
+        // Post new rotating ID first, then cancel previous to avoid cancel/notify race in listeners
+        nm.notify(nextId, notification)
+        if (prevId != null && prevId != nextId) {
+            nm.cancel(prevId)
+        }
+        nm.cancel(3001)
+        lastPostedId = nextId
     }
 }

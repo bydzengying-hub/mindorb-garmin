@@ -122,6 +122,7 @@ import com.mindorb.companion.nav.NavWatchNotifier
 import com.mindorb.companion.service.ActiveRecordingState
 import com.mindorb.companion.service.MindOrbForegroundService
 import com.mindorb.companion.worker.DailyReviewWorker
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -870,6 +871,8 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
     val rawDebug by NavStateStore.lastRawDebug.collectAsState()
     var listenerEnabled by remember { mutableStateOf(NavNotificationListenerService.isEnabled(context)) }
     var forwardToGenericWatch by remember { mutableStateOf(settings.navWatchNotifyForward) }
+    var delayedTestPending by remember { mutableStateOf(false) }
+    val navScope = rememberCoroutineScope()
 
     LaunchedEffect(navState.seq) {
         listenerEnabled = NavNotificationListenerService.isEnabled(context)
@@ -1037,7 +1040,7 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
         }
 
         // Mock test & reset controls
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 modifier = Modifier
                     .weight(1f)
@@ -1049,7 +1052,31 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
                     NavWatchNotifier.onTurnUpdated(context, next, forceNotify = next.active)
                 }
             ) {
-                Text("模拟下一转向", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Text("模拟下一转向", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
+            OutlinedButton(
+                modifier = Modifier.height(48.dp),
+                enabled = !delayedTestPending,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.6f)),
+                onClick = {
+                    delayedTestPending = true
+                    Toast.makeText(context, "请立即按电源键锁屏，5秒后发送转向通知…", Toast.LENGTH_SHORT).show()
+                    navScope.launch {
+                        delay(5000L)
+                        val next = NavStateStore.cycleMockTurn()
+                        NavWatchNotifier.onTurnUpdated(context, next, forceNotify = true)
+                        delayedTestPending = false
+                    }
+                }
+            ) {
+                Text(
+                    if (delayedTestPending) "5s后推送…" else "息屏5秒测试",
+                    fontSize = 12.sp,
+                    color = AccentAmber,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
             OutlinedButton(
                 modifier = Modifier.height(48.dp),
@@ -1060,7 +1087,7 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
                     NavWatchNotifier.clear(context)
                 }
             ) {
-                Text("重置", color = TextPrimary)
+                Text("重置", fontSize = 13.sp, color = TextPrimary)
             }
         }
 
