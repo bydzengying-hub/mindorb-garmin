@@ -26,6 +26,13 @@ object NavStateStore {
     private val _lastRawDebug = MutableStateFlow("尚未收到导航通知")
     val lastRawDebug: StateFlow<String> = _lastRawDebug.asStateFlow()
 
+    private val _listenerConnected = MutableStateFlow(false)
+    val listenerConnected: StateFlow<Boolean> = _listenerConnected.asStateFlow()
+
+    fun setListenerConnected(connected: Boolean) {
+        _listenerConnected.value = connected
+    }
+
     private var seqCounter = 0
     private var mockIdx = 0
 

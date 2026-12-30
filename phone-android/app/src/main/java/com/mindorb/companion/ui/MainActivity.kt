@@ -179,6 +179,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        NavNotificationListenerService.requestRebindIfNeeded(this)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -971,10 +976,18 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
     val context = LocalContext.current
     val navState by NavStateStore.state.collectAsState()
     val rawDebug by NavStateStore.lastRawDebug.collectAsState()
+    val listenerConnected by NavStateStore.listenerConnected.collectAsState()
     var listenerEnabled by remember { mutableStateOf(NavNotificationListenerService.isEnabled(context)) }
     var forwardToGenericWatch by remember { mutableStateOf(settings.navWatchNotifyForward) }
     var delayedTestPending by remember { mutableStateOf(false) }
     val navScope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        listenerEnabled = NavNotificationListenerService.isEnabled(context)
+        if (listenerEnabled) {
+            NavNotificationListenerService.requestRebindAndScan(context)
+        }
+    }
 
     LaunchedEffect(navState.seq) {
         listenerEnabled = NavNotificationListenerService.isEnabled(context)
@@ -988,24 +1001,38 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Permission banner
+        val bannerReady = listenerEnabled && listenerConnected
+        val bannerTitle = when {
+            !listenerEnabled -> "需要开启「通知使用权」才能读取导航转向"
+            !listenerConnected -> "通知使用权已勾选，但监听尚未连接（更新 App 后常见）"
+            else -> "导航监听实时在线 · 支持 Google Maps / 高德 / 百度"
+        }
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(
-                containerColor = if (listenerEnabled) AccentEmerald.copy(alpha = 0.12f) else AccentAmber.copy(alpha = 0.14f)
+                containerColor = if (bannerReady) AccentEmerald.copy(alpha = 0.12f) else AccentAmber.copy(alpha = 0.14f)
             ),
             border = BorderStroke(
                 1.dp,
-                if (listenerEnabled) AccentEmerald.copy(alpha = 0.45f) else AccentAmber.copy(alpha = 0.45f)
+                if (bannerReady) AccentEmerald.copy(alpha = 0.45f) else AccentAmber.copy(alpha = 0.45f)
             )
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = if (listenerEnabled) "通知使用权已开启 · 支持高德地图 & Google Maps" else "需要开启「通知使用权」才能读取导航转向",
+                    text = bannerTitle,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (listenerEnabled) AccentEmerald else AccentAmber
+                    color = if (bannerReady) AccentEmerald else AccentAmber
                 )
+                if (listenerEnabled && !listenerConnected) {
+                    Text(
+                        text = "先点「重连并扫描」；若仍未连接，请点「系统设置」先关再开 MindOrb 通知使用权。",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        lineHeight = 17.sp
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = {
@@ -1015,18 +1042,22 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (listenerEnabled) ObsidianElevated else AccentAmber,
-                            contentColor = if (listenerEnabled) TextPrimary else Color(0xFF1F1300)
+                            containerColor = if (bannerReady) ObsidianElevated else AccentAmber,
+                            contentColor = if (bannerReady) TextPrimary else Color(0xFF1F1300)
                         )
                     ) {
                         Text(if (listenerEnabled) "系统设置" else "去开启授权", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedButton(
-                        onClick = { listenerEnabled = NavNotificationListenerService.isEnabled(context) },
+                        onClick = {
+                            listenerEnabled = NavNotificationListenerService.isEnabled(context)
+                            val msg = NavNotificationListenerService.requestRebindAndScan(context)
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, ObsidianBorder)
                     ) {
-                        Text("刷新状态", fontSize = 13.sp, color = TextPrimary)
+                        Text("重连并扫描", fontSize = 13.sp, color = TextPrimary, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -1148,18 +1179,20 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
                     .weight(1f)
                     .height(48.dp),
                 shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF041421)),
                 onClick = {
                     val next = NavStateStore.cycleMockTurn()
                     NavWatchNotifier.onTurnUpdated(context, next, forceNotify = next.active)
                 }
             ) {
-                Text("模拟下一转向", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Text("模拟转向", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 modifier = Modifier.height(48.dp),
                 enabled = !delayedTestPending,
                 shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
                 border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.6f)),
                 onClick = {
                     delayedTestPending = true
@@ -1173,7 +1206,7 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
                 }
             ) {
                 Text(
-                    if (delayedTestPending) "5s后推送…" else "息屏5秒测试",
+                    if (delayedTestPending) "5s中…" else "息屏5秒",
                     fontSize = 12.sp,
                     color = AccentAmber,
                     maxLines = 1,
@@ -1183,13 +1216,14 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
             OutlinedButton(
                 modifier = Modifier.height(48.dp),
                 shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
                 border = BorderStroke(1.dp, ObsidianBorder),
                 onClick = {
                     NavStateStore.clearNavigation()
                     NavWatchNotifier.clear(context)
                 }
             ) {
-                Text("重置", fontSize = 13.sp, color = TextPrimary)
+                Text("重置", fontSize = 13.sp, color = TextPrimary, maxLines = 1, softWrap = false)
             }
         }
 

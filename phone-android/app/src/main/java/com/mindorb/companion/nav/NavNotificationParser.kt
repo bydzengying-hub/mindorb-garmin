@@ -22,41 +22,61 @@ data class ParsedNavTurn(
 object NavNotificationParser {
     const val PKG_AMAP = "com.autonavi.minimap"
     const val PKG_GMAPS = "com.google.android.apps.maps"
+    const val PKG_BAIDU = "com.baidu.BaiduMap"
+    const val PKG_WAZE = "com.waze"
+    const val PKG_PETAL = "com.huawei.maps.app"
 
     private val distZhRegex = Regex("""(\d+(?:\.\d+)?)\s*(公里|千米|米)""")
     private val distEnRegex = Regex("""(\d+(?:\.\d+)?)\s*(km|m|mi|ft)\b""", RegexOption.IGNORE_CASE)
     private val etaNoiseRegex = Regex("""(?:预计)?(?:到达|抵达)时间[:：]?\s*\d{1,2}:\d{2}|ETA[:：]?\s*\d{1,2}:\d{2}""", RegexOption.IGNORE_CASE)
     private val etaRegex = Regex("""(\d{1,2}:\d{2}|(?:\d+\s*(?:小时|分钟|hr|hrs|min|mins))+|\d+(?:\.\d+)?\s*(?:公里|km|mi))""", RegexOption.IGNORE_CASE)
 
-    fun sourceLabel(pkg: String): String = when (pkg) {
+    fun sourceLabel(pkg: String, isNavCategory: Boolean = false): String = when (pkg) {
         PKG_AMAP -> "高德"
         PKG_GMAPS -> "Maps"
-        else -> ""
+        PKG_BAIDU -> "百度"
+        PKG_WAZE -> "Waze"
+        PKG_PETAL -> "花瓣"
+        else -> if (isNavCategory) "导航" else ""
     }
 
     fun parse(context: Context, pkg: String, notification: Notification, isOngoing: Boolean): ParsedNavTurn? {
-        val source = sourceLabel(pkg)
+        val isNavCategory = notification.category == Notification.CATEGORY_NAVIGATION
+        val source = sourceLabel(pkg, isNavCategory)
         if (source.isEmpty()) return null
 
         val extras = notification.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val titleBig = extras?.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim().orEmpty()
         val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        val summaryText = extras?.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
+        val infoText = extras?.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim().orEmpty()
+        val shortCriticalText = extras?.getCharSequence("android.shortCriticalText")?.toString()?.trim().orEmpty()
         val lines = extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
             .orEmpty()
         val ticker = notification.tickerText?.toString()?.trim().orEmpty()
 
-        // Strictly exclude subText (which holds "到达时间: 20:02") from turn-keyword parsing
+        // Strictly exclude subText (which holds "到达时间: 20:02") and ETA-noise strings from turn-keyword parsing
         val turnCandidates = mutableListOf<String>()
-        listOf(title, bigText, text).forEach { if (it.isNotBlank()) turnCandidates.add(it) }
-        turnCandidates.addAll(lines)
+        listOf(title, titleBig, bigText, text, summaryText, infoText, shortCriticalText).forEach {
+            if (it.isNotBlank() && !etaNoiseRegex.containsMatchIn(it)) {
+                turnCandidates.add(it)
+            }
+        }
+        lines.forEach {
+            if (it.isNotBlank() && !etaNoiseRegex.containsMatchIn(it)) {
+                turnCandidates.add(it)
+            }
+        }
 
         val allCollected = mutableListOf<String>()
         allCollected.addAll(turnCandidates)
-        if (subText.isNotBlank()) allCollected.add(subText)
-        if (ticker.isNotBlank()) allCollected.add(ticker)
+        listOf(summaryText, infoText, shortCriticalText, subText, ticker).forEach {
+            if (it.isNotBlank() && !allCollected.contains(it)) allCollected.add(it)
+        }
 
         if (turnCandidates.size < 2 || !containsNavKeyword(turnCandidates.joinToString(" "))) {
             @Suppress("DEPRECATION")
@@ -82,7 +102,8 @@ object NavNotificationParser {
             .trim()
 
         // Filter out non-navigation promotional/background notifications
-        if (!isOngoing && !containsNavKeyword(cleanedTurnText)) {
+        val treatAsNav = isOngoing || isNavCategory
+        if (!treatAsNav && !containsNavKeyword(cleanedTurnText)) {
             return null
         }
         if (combinedAll.contains("正在定位") && !containsNavKeyword(cleanedTurnText)) {
@@ -119,8 +140,8 @@ object NavNotificationParser {
 
     private fun containsNavKeyword(s: String): Boolean {
         val lower = s.lowercase()
-        val zh = listOf("左转", "右转", "掉头", "调头", "直行", "靠左", "靠右", "环岛", "已到达", "即将到达", "到达目的地", "进入", "出口", "导航", "米后", "公里后", "向左", "向右", "前方", "目的地")
-        val en = listOf("turn ", "left", "right", "u-turn", "uturn", "straight", "continue", "merge", "exit", "roundabout", "arrived", "destination", "head ", "keep ", "onto ", "towards", "in ")
+        val zh = listOf("左转", "右转", "掉头", "调头", "直行", "前行", "向北", "向南", "向东", "向西", "前往", "驶入", "到达时间", "靠左", "靠右", "环岛", "已到达", "即将到达", "到达目的地", "进入", "出口", "导航", "米后", "公里后", "向左", "向右", "前方", "目的地")
+        val en = listOf("turn ", "left", "right", "u-turn", "uturn", "straight", "continue", "merge", "exit", "roundabout", "arrived", "destination", "head ", "keep ", "onto ", "toward", "towards", "north", "south", "east", "west", "in ")
         return zh.any { s.contains(it) } || en.any { lower.contains(it) }
     }
 
@@ -190,8 +211,13 @@ object NavNotificationParser {
             .filter { it.isNotBlank() }
             .joinToString(" ")
             .replace(etaNoiseRegex, "")
-        val zhRoad = Regex("""(?:进入|驶入|上|沿|往|前往|toward|onto|on)\s*([^\s,，。|]+)""", RegexOption.IGNORE_CASE)
+        val quotedRoad = Regex("""(?:前行到|前往|进入|驶入|沿|往)\s*[“"]([^”"]{1,24})[”"]""")
             .find(full)?.groupValues?.getOrNull(1)?.trim()
+        if (!quotedRoad.isNullOrBlank()) {
+            return quotedRoad
+        }
+        val zhRoad = Regex("""(?:前行到|进入|驶入|上|沿|往|前往|toward|onto|on)\s*([^\s,，。|]+)""", RegexOption.IGNORE_CASE)
+            .find(full)?.groupValues?.getOrNull(1)?.trim(' ', '“', '”', '"', '\'')
         if (!zhRoad.isNullOrBlank() && zhRoad.length <= 18) {
             return zhRoad
         }

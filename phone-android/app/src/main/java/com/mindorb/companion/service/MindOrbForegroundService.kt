@@ -19,6 +19,7 @@ import com.mindorb.companion.data.db.VoiceSessionEntity
 import com.mindorb.companion.data.prefs.SettingsRepository
 import com.mindorb.companion.engine.EnergyScoreEngine
 import com.mindorb.companion.engine.ProactiveAlertEngine
+import com.mindorb.companion.nav.NavNotificationListenerService
 import com.mindorb.companion.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +98,7 @@ class MindOrbForegroundService : LifecycleService() {
         startAsForeground("监听 127.0.0.1:${settings.localPort} · 等待 FR255S 连接")
         localServer.start(settings.localPort)
         _running.value = true
+        NavNotificationListenerService.requestRebindIfNeeded(this)
 
         scope.launch {
             recorder.state.collect { st ->
