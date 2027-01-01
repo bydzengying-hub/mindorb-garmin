@@ -116,6 +116,11 @@ class SettingsRepository(context: Context) {
         get() = prefs.getBoolean("nav_watch_notify_forward", false)
         set(value) = prefs.edit().putBoolean("nav_watch_notify_forward", value).apply()
 
+    // Self-adaptive guard: set true if OEM ROM revokes listener grant when toggling component state
+    var navPmToggleRevoked: Boolean
+        get() = prefs.getBoolean("nav_pm_toggle_revoked", false)
+        set(value) = prefs.edit().putBoolean("nav_pm_toggle_revoked", value).apply()
+
     // Raw audio retention after transcription commits (hours: 0 = immediate delete, 24 = 1 day, 72 = 3 days)
     var audioRetentionHours: Int
         get() = prefs.getInt("audio_retention_hours", 24)

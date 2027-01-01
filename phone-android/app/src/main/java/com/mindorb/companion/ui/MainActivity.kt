@@ -4,8 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -977,20 +979,34 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
     val navState by NavStateStore.state.collectAsState()
     val rawDebug by NavStateStore.lastRawDebug.collectAsState()
     val listenerConnected by NavStateStore.listenerConnected.collectAsState()
+    val listenerDiag by NavStateStore.listenerDiag.collectAsState()
     var listenerEnabled by remember { mutableStateOf(NavNotificationListenerService.isEnabled(context)) }
+    var ignoringBatteryOpt by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    var rebinding by remember { mutableStateOf(false) }
     var forwardToGenericWatch by remember { mutableStateOf(settings.navWatchNotifyForward) }
     var delayedTestPending by remember { mutableStateOf(false) }
     val navScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         listenerEnabled = NavNotificationListenerService.isEnabled(context)
-        if (listenerEnabled) {
+        ignoringBatteryOpt = isIgnoringBatteryOptimizations(context)
+        if (listenerEnabled && !listenerConnected) {
+            NavNotificationListenerService.forceRebindSuspend(
+                context = context,
+                allowPmToggle = true,
+                userTriggered = false
+            )
+            listenerEnabled = NavNotificationListenerService.isEnabled(context)
+        } else if (listenerEnabled) {
             NavNotificationListenerService.requestRebindAndScan(context)
+        } else {
+            NavNotificationListenerService.refreshDiag(context)
         }
     }
 
     LaunchedEffect(navState.seq) {
         listenerEnabled = NavNotificationListenerService.isEnabled(context)
+        ignoringBatteryOpt = isIgnoringBatteryOptimizations(context)
     }
 
     Column(
@@ -1027,7 +1043,7 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
                 )
                 if (listenerEnabled && !listenerConnected) {
                     Text(
-                        text = "先点「重连并扫描」；若仍未连接，请点「系统设置」先关再开 MindOrb 通知使用权。",
+                        text = "先点「强力重连」；若仍未连接，请点「应用保活设置」开自启动后，再点「系统设置」先关再开通知使用权。",
                         fontSize = 12.sp,
                         color = TextSecondary,
                         lineHeight = 17.sp
@@ -1049,15 +1065,116 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
                         Text(if (listenerEnabled) "系统设置" else "去开启授权", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedButton(
+                        enabled = !rebinding,
                         onClick = {
-                            listenerEnabled = NavNotificationListenerService.isEnabled(context)
-                            val msg = NavNotificationListenerService.requestRebindAndScan(context)
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            rebinding = true
+                            navScope.launch {
+                                val msg = NavNotificationListenerService.forceRebindSuspend(
+                                    context = context,
+                                    allowPmToggle = true,
+                                    userTriggered = true
+                                )
+                                listenerEnabled = NavNotificationListenerService.isEnabled(context)
+                                ignoringBatteryOpt = isIgnoringBatteryOptimizations(context)
+                                rebinding = false
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
                         },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, ObsidianBorder)
                     ) {
-                        Text("重连并扫描", fontSize = 13.sp, color = TextPrimary, maxLines = 1, softWrap = false)
+                        Text(
+                            text = when {
+                                rebinding -> "重连中…"
+                                bannerReady -> "立即扫描"
+                                else -> "强力重连"
+                            },
+                            fontSize = 13.sp,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        // ColorOS keep-alive shortcuts card
+        if (!bannerReady || !ignoringBatteryOpt) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+                border = BorderStroke(1.dp, ObsidianBorder)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "ColorOS 防断连保活（一次设置长期生效）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "开启「允许自启动」+「耗电管理 → 允许完全后台行为」，并在最近任务卡片下拉加锁。",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        lineHeight = 17.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }.onFailure {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (ignoringBatteryOpt) AccentEmerald.copy(alpha = 0.2f) else AccentAmber,
+                                contentColor = if (ignoringBatteryOpt) AccentEmerald else Color(0xFF1F1300)
+                            )
+                        ) {
+                            if (ignoringBatteryOpt) {
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Text(
+                                if (ignoringBatteryOpt) "电池已不限制" else "电池不限制",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            border = BorderStroke(1.dp, ObsidianBorder)
+                        ) {
+                            Text("应用自启动/后台", fontSize = 12.sp, color = TextPrimary, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -1237,6 +1354,14 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("最近抓取的原始通知", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                 Text(rawDebug, fontSize = 12.sp, color = TextSecondary, lineHeight = 18.sp)
+                if (listenerDiag.isNotBlank()) {
+                    Text(
+                        text = "监听状态: $listenerDiag",
+                        fontSize = 11.sp,
+                        color = TextMuted,
+                        lineHeight = 15.sp
+                    )
+                }
                 HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f), thickness = 0.5.dp, modifier = Modifier.padding(vertical = 4.dp))
                 Text("使用小贴士", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                 Text("• 高德地图 / Google Maps 需允许发送导航通知，锁屏导航也会持续刷新。", fontSize = 12.sp, color = TextSecondary)
@@ -1244,6 +1369,13 @@ private fun NavigationForwardTab(settings: SettingsRepository) {
             }
         }
     }
+}
+
+private fun isIgnoringBatteryOptimizations(context: android.content.Context): Boolean {
+    return runCatching {
+        val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }.getOrDefault(false)
 }
 
 @Composable

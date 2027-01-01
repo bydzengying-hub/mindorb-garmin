@@ -29,8 +29,15 @@ object NavStateStore {
     private val _listenerConnected = MutableStateFlow(false)
     val listenerConnected: StateFlow<Boolean> = _listenerConnected.asStateFlow()
 
+    private val _listenerDiag = MutableStateFlow("")
+    val listenerDiag: StateFlow<String> = _listenerDiag.asStateFlow()
+
     fun setListenerConnected(connected: Boolean) {
         _listenerConnected.value = connected
+    }
+
+    fun updateListenerDiag(diag: String) {
+        _listenerDiag.value = diag
     }
 
     private var seqCounter = 0

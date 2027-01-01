@@ -25,6 +25,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -101,6 +103,32 @@ class MindOrbForegroundService : LifecycleService() {
         NavNotificationListenerService.requestRebindIfNeeded(this)
 
         scope.launch {
+            var attempt = 0
+            while (isActive) {
+                if (NavNotificationListenerService.isEnabled(this@MindOrbForegroundService) &&
+                    !NavNotificationListenerService.isConnected()
+                ) {
+                    NavNotificationListenerService.forceRebindSuspend(
+                        context = this@MindOrbForegroundService,
+                        allowPmToggle = (attempt == 0 || attempt == 2),
+                        userTriggered = false
+                    )
+                    val waitMs = when (attempt) {
+                        0 -> 10_000L
+                        1 -> 30_000L
+                        2 -> 90_000L
+                        else -> 300_000L
+                    }
+                    attempt++
+                    delay(waitMs)
+                } else {
+                    attempt = 0
+                    delay(20_000L)
+                }
+            }
+        }
+
+        scope.launch {
             recorder.state.collect { st ->
                 _recordingState.value = st
                 val text = when (st.recState) {
@@ -173,7 +201,11 @@ class MindOrbForegroundService : LifecycleService() {
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             }
-            startForeground(NOTIFICATION_ID, notification, fgsType)
+            try {
+                startForeground(NOTIFICATION_ID, notification, fgsType)
+            } catch (_: SecurityException) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }

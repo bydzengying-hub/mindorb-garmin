@@ -1,11 +1,17 @@
 package com.mindorb.companion.nav
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.IBinder
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.mindorb.companion.data.prefs.SettingsRepository
+import kotlinx.coroutines.delay
 
 class NavNotificationListenerService : NotificationListenerService() {
 
@@ -17,34 +23,55 @@ class NavNotificationListenerService : NotificationListenerService() {
         NavNotificationParser.PKG_PETAL
     )
 
+    override fun onCreate() {
+        super.onCreate()
+        createdCount++
+        refreshDiag(applicationContext)
+    }
+
+    override fun onBind(intent: Intent?): IBinder? {
+        boundCount++
+        refreshDiag(applicationContext)
+        return super.onBind(intent)
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         activeInstance = this
         NavStateStore.setListenerConnected(true)
+        SettingsRepository(applicationContext).navPmToggleRevoked = false
+        refreshDiag(applicationContext)
         scanActiveNotifications(userTriggered = false)
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
-        NavStateStore.setListenerConnected(false)
         if (activeInstance === this) {
             activeInstance = null
+            NavStateStore.setListenerConnected(false)
         }
+        refreshDiag(applicationContext)
         runCatching {
-            requestRebind(ComponentName(applicationContext, NavNotificationListenerService::class.java))
+            requestRebind(componentName(applicationContext))
         }
     }
 
     override fun onDestroy() {
         if (activeInstance === this) {
             activeInstance = null
+            NavStateStore.setListenerConnected(false)
         }
-        NavStateStore.setListenerConnected(false)
+        refreshDiag(applicationContext)
         super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val item = sbn ?: return
+        if (activeInstance !== this || !NavStateStore.listenerConnected.value) {
+            activeInstance = this
+            NavStateStore.setListenerConnected(true)
+            refreshDiag(applicationContext)
+        }
         if (!isWatchedNavNotification(item)) return
         handleNotification(item)
     }
@@ -132,42 +159,182 @@ class NavNotificationListenerService : NotificationListenerService() {
         @Volatile
         private var activeInstance: NavNotificationListenerService? = null
 
-        fun isEnabled(context: Context): Boolean {
+        @Volatile
+        private var createdCount = 0
+
+        @Volatile
+        private var boundCount = 0
+
+        @Volatile
+        private var lastRebindAction = "none"
+
+        @Volatile
+        private var lastPmToggleTs = 0L
+
+        private fun componentName(context: Context): ComponentName =
+            ComponentName(context.applicationContext, NavNotificationListenerService::class.java)
+
+        fun isNmGranted(context: Context): Boolean {
+            return runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.isNotificationListenerAccessGranted(componentName(context)) == true
+            }.getOrDefault(false)
+        }
+
+        fun isSecureEnabled(context: Context): Boolean {
             val flat = Settings.Secure.getString(
                 context.contentResolver,
                 "enabled_notification_listeners"
             ) ?: return false
-            val target = ComponentName(context, NavNotificationListenerService::class.java).flattenToString()
+            val target = componentName(context).flattenToString()
             val shortTarget = "${context.packageName}/.nav.NavNotificationListenerService"
             return flat.contains(target) || flat.contains(shortTarget)
         }
 
+        fun isEnabled(context: Context): Boolean =
+            isNmGranted(context) || isSecureEnabled(context)
+
         fun isConnected(): Boolean =
             activeInstance != null && NavStateStore.listenerConnected.value
 
-        fun requestRebindIfNeeded(context: Context) {
-            if (isEnabled(context) && !isConnected()) {
-                runCatching {
-                    requestRebind(ComponentName(context, NavNotificationListenerService::class.java))
+        fun ensureComponentEnabled(context: Context) {
+            runCatching {
+                val pm = context.packageManager
+                val cn = componentName(context)
+                if (pm.getComponentEnabledSetting(cn) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                    pm.setComponentEnabledSetting(
+                        cn,
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP
+                    )
                 }
             }
         }
 
+        fun refreshDiag(context: Context): String {
+            val compState = runCatching {
+                context.packageManager.getComponentEnabledSetting(componentName(context))
+            }.getOrDefault(-1)
+            val compStr = when (compState) {
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> "DEFAULT"
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> "ENABLED"
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED -> "DISABLED"
+                else -> compState.toString()
+            }
+            val diag = "nm=${isNmGranted(context)} | secure=${isSecureEnabled(context)} | comp=$compStr | create=$createdCount | bind=$boundCount | conn=${isConnected()} | last=$lastRebindAction"
+            NavStateStore.updateListenerDiag(diag)
+            return diag
+        }
+
+        fun requestRebindIfNeeded(context: Context) {
+            val appCtx = context.applicationContext
+            ensureComponentEnabled(appCtx)
+            if (isEnabled(appCtx) && !isConnected()) {
+                lastRebindAction = "requestRebind"
+                runCatching {
+                    requestRebind(componentName(appCtx))
+                }
+            }
+            refreshDiag(appCtx)
+        }
+
         fun requestRebindAndScan(context: Context): String {
-            if (!isEnabled(context)) {
+            val appCtx = context.applicationContext
+            ensureComponentEnabled(appCtx)
+            if (!isEnabled(appCtx)) {
+                refreshDiag(appCtx)
                 return "尚未开启系统「通知使用权」"
             }
             val instance = activeInstance
             if (instance != null) {
+                refreshDiag(appCtx)
                 return instance.scanActiveNotifications(userTriggered = true)
             }
+            lastRebindAction = "requestRebind"
             runCatching {
-                requestRebind(ComponentName(context, NavNotificationListenerService::class.java))
+                requestRebind(componentName(appCtx))
             }
-            NavStateStore.updateRawDebug(
-                "权限已勾选但监听服务未绑定（更新 App 后常见）。已请求系统重连；若 3 秒后仍未变为绿色在线，请点「系统设置」关闭再重新打开 MindOrb 通知使用权。"
-            )
+            refreshDiag(appCtx)
             return "已请求系统重连通知监听，请稍候 2 秒"
+        }
+
+        suspend fun forceRebindSuspend(
+            context: Context,
+            allowPmToggle: Boolean,
+            userTriggered: Boolean
+        ): String {
+            val appCtx = context.applicationContext
+            ensureComponentEnabled(appCtx)
+            if (!isEnabled(appCtx)) {
+                refreshDiag(appCtx)
+                return "尚未开启系统「通知使用权」"
+            }
+            activeInstance?.let { inst ->
+                refreshDiag(appCtx)
+                return inst.scanActiveNotifications(userTriggered = userTriggered)
+            }
+
+            val cn = componentName(appCtx)
+            val pm = appCtx.packageManager
+            val settings = SettingsRepository(appCtx)
+
+            // Stage 1: standard requestRebind
+            lastRebindAction = "requestRebind"
+            runCatching { requestRebind(cn) }
+            refreshDiag(appCtx)
+            delay(1200L)
+
+            activeInstance?.let { inst ->
+                refreshDiag(appCtx)
+                return "已重连 · " + inst.scanActiveNotifications(userTriggered = userTriggered)
+            }
+
+            // Stage 2: guarded PackageManager component toggle (forces ManagedServices.onPackagesChanged())
+            val now = System.currentTimeMillis()
+            val cooldownOk = userTriggered || (now - lastPmToggleTs >= 30_000L)
+            if (allowPmToggle && !settings.navPmToggleRevoked && cooldownOk) {
+                lastPmToggleTs = now
+                lastRebindAction = "pmToggle+rebind"
+                runCatching {
+                    try {
+                        pm.setComponentEnabledSetting(
+                            cn,
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP
+                        )
+                    } finally {
+                        pm.setComponentEnabledSetting(
+                            cn,
+                            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                            PackageManager.DONT_KILL_APP
+                        )
+                    }
+                }
+                delay(300L)
+                runCatching { requestRebind(cn) }
+                delay(1500L)
+                refreshDiag(appCtx)
+
+                activeInstance?.let { inst ->
+                    return "强力重连成功 · " + inst.scanActiveNotifications(userTriggered = userTriggered)
+                }
+
+                if (!isEnabled(appCtx)) {
+                    settings.navPmToggleRevoked = true
+                    NavStateStore.updateRawDebug(
+                        "检测到当前系统重置组件后会取消通知使用权，已自动禁用组件重置。请点「系统设置」重新勾选 MindOrb，并在「应用保活设置」开启自启动与允许后台活动。"
+                    )
+                    return "系统已重置权限，请点「系统设置」重新开启一次"
+                }
+            }
+
+            val diag = refreshDiag(appCtx)
+            if (userTriggered) {
+                NavStateStore.updateRawDebug(
+                    "重连未触发系统绑定（$diag）。ColorOS 需同时满足：①在「应用保活设置」开启「允许自启动」和「耗电管理 → 允许完全后台行为」；②点「系统设置」先关再开 MindOrb 通知使用权。"
+                )
+            }
+            return "系统仍未绑定监听，请先检查「应用保活设置」并重开一次通知使用权"
         }
     }
 }
